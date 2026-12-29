@@ -16,12 +16,41 @@ color 0B
 :: every step succeeded.
 :: The proxy server address itself (ProxyServer) is NOT deleted.
 :: Manual DNS servers and the previous WinHTTP proxy are NOT backed up.
+:: Per-connection (VPN/dial-up) proxy settings, HTTP_PROXY-style
+:: environment variables and Group Policy proxy settings are NOT touched.
 :: ============================================================================
 
 :: 1. Confirm before anything changes (before the UAC prompt, so the user
 ::    knows exactly what approving elevation will do). The elevated copy
-::    is started with /elevated and does not ask a second time.
-if /i "%~1"=="/elevated" goto :CheckAdmin
+::    is started with /elevated plus a one-time token file that only the
+::    confirming parent creates in %TEMP%; it does not ask a second time
+::    only when that token is present, and the token is deleted on use.
+::    A bare /elevated argument (shortcut, other script, ...) has no
+::    token, so it falls through to the confirmation below like any
+::    other start - the argument alone never skips confirmation.
+set "CONFIRMED=0"
+if /i not "%~1"=="/elevated" goto :Confirm
+if "%~2"=="" goto :Confirm
+rem Token must be digits only (it becomes part of a file path).
+set "TOK_CHECK=%~2"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:0=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:1=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:2=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:3=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:4=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:5=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:6=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:7=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:8=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:9=%"
+if defined TOK_CHECK goto :Confirm
+set "TOKEN_FILE=%TEMP%\ResetDNS-Proxy-%~2.token"
+if not defined TEMP goto :Confirm
+if not exist "%TOKEN_FILE%" goto :Confirm
+del "%TOKEN_FILE%" >nul 2>&1
+set "CONFIRMED=1"
+goto :CheckAdmin
+:Confirm
 echo ==============================================================
 echo          Network Troubleshooter: DNS ^& Proxy Reset
 echo ==============================================================
@@ -44,6 +73,7 @@ echo.
 choice /c YN /n /m "Continue? [Y/N]: "
 if not errorlevel 1 goto :Cancelled
 if errorlevel 2 goto :Cancelled
+set "CONFIRMED=1"
 goto :CheckAdmin
 
 :Cancelled
@@ -59,7 +89,7 @@ exit /b 2
 ::    an apostrophe (e.g. C:\Users\O'Brien\...) cannot break the command.
 fsutil dirty query %SystemDrive% >nul 2>&1
 if not errorlevel 1 goto :Elevated
-if /i "%~1"=="/elevated" (
+if /i "%~1"=="/elevated" if "%CONFIRMED%"=="1" (
     echo [ERROR] Still not running as administrator after elevation.
     echo         No changes were made. Right-click the file and choose
     echo         "Run as administrator" with your own account.
@@ -69,20 +99,45 @@ if /i "%~1"=="/elevated" (
 )
 echo Requesting administrative privileges...
 set "RESET_SELF=%~f0"
-powershell -NoProfile -Command "try { Start-Process -FilePath $env:RESET_SELF -ArgumentList '/elevated' -Verb RunAs -ErrorAction Stop } catch { exit 1 }"
-if errorlevel 1 (
-    echo [ERROR] Elevation was cancelled or failed. No changes were made.
+rem One-time token: proves to the elevated copy that this parent already
+rem showed the confirmation and got a Y. If the token file cannot be
+rem created, the elevated copy simply asks again (safe fallback).
+set "RESET_TOKEN=%RANDOM%%RANDOM%%RANDOM%"
+set "TOKEN_FILE=%TEMP%\ResetDNS-Proxy-%RESET_TOKEN%.token"
+if defined TEMP (>"%TOKEN_FILE%" echo confirmed) 2>nul
+if not defined TEMP set "RESET_TOKEN="
+if defined TEMP if not exist "%TOKEN_FILE%" set "RESET_TOKEN="
+rem Wait for the elevated copy and propagate its real exit code, so a
+rem caller (automation, another script) never sees success before the
+rem work is done, nor when the elevated window is cancelled or fails.
+powershell -NoProfile -Command "try { $a=@('/elevated'); if($env:RESET_TOKEN){ $a+=@($env:RESET_TOKEN) }; $p=Start-Process -FilePath $env:RESET_SELF -ArgumentList $a -Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode } catch { exit 1 }"
+set "CHILD_EXIT=%ERRORLEVEL%"
+if defined TEMP if exist "%TOKEN_FILE%" del "%TOKEN_FILE%" >nul 2>&1
+if "%CHILD_EXIT%"=="2" (
+    echo Cancelled in the elevated window. No changes were made.
+    color
+    exit /b 2
+)
+if not "%CHILD_EXIT%"=="0" (
+    echo [ERROR] Elevation was cancelled, or the elevated copy reported
+    echo         a failure ^(exit code %CHILD_EXIT%^). See its window above.
     pause
     color
-    exit /b 1
+    exit /b %CHILD_EXIT%
 )
+color
 exit /b 0
 
 :Elevated
 :: 3. Set current directory to the script location (not strictly needed;
 ::    every command below uses absolute registry paths).
+set "PUSHED=0"
 pushd "%~dp0"
-if errorlevel 1 echo [WARN] Could not switch to the script folder; continuing anyway.
+if errorlevel 1 (
+    echo [WARN] Could not switch to the script folder; continuing anyway.
+) else (
+    set "PUSHED=1"
+)
 
 set "FAIL=0"
 set "IS_KEY=Software\Microsoft\Windows\CurrentVersion\Internet Settings"
@@ -164,7 +219,7 @@ if "%FAIL%"=="0" (
     echo     Completed with %FAIL% failed step^(s^). See [-] lines above.
 )
 echo ==============================================================
-popd
+if "%PUSHED%"=="1" popd
 pause
 color
 if "%FAIL%"=="0" exit /b 0
@@ -176,30 +231,61 @@ exit /b 1
 
 :SetDwordZero
 rem %1 = registry key   %2 = value name   %3 = label
+set "HIVE=%~1"
+set "HIVE=%HIVE:~0,4%"
 reg add "%~1" /v "%~2" /t REG_DWORD /d 0 /f >nul 2>&1
 if errorlevel 1 (
     echo     [-] Failed to set %~3.
     set /a FAIL+=1
+    set "STEPFAIL_%HIVE%_%~2=1"
 ) else (
     echo     [+] %~3.
 )
 exit /b 0
 
+:RegValueState
+rem %1 = registry key (HKCU\... or HKLM\...)   %2 = value name
+rem Sets REG_STATE to present, absent or unreadable. A plain reg query
+rem failure cannot tell "value does not exist" from "no permission to
+rem read it"; the .NET registry API can (missing key/value returns
+rem nothing, denied access throws), so an unreadable value is never
+rem reported as absent.
+set "REGQ_KEY=%~1"
+set "REGQ_NAME=%~2"
+set "REG_STATE=unreadable"
+for /f "delims=" %%S in ('powershell -NoProfile -Command "try { $p=$env:REGQ_KEY; $i=$p.IndexOf([char]92); $h=$p.Substring(0,$i); $sub=$p.Substring($i+1); if($h -eq 'HKCU'){ $root=[Microsoft.Win32.Registry]::CurrentUser } elseif($h -eq 'HKLM'){ $root=[Microsoft.Win32.Registry]::LocalMachine } else { throw 'hive' }; $k=$root.OpenSubKey($sub,$false); if($null -eq $k){ 'absent' } else { try { if($k.GetValueNames() -contains $env:REGQ_NAME){ 'present' } else { 'absent' } } finally { $k.Close() } } } catch { 'unreadable' }" 2^>nul') do set "REG_STATE=%%S"
+exit /b 0
+
 :RemovePac
 rem %1 = registry key   %2 = hive label
+rem Presence is decided by the value existing, not by its text: an
+rem empty-string AutoConfigURL is still present and is deleted, and an
+rem unreadable value is a failure, never "nothing to remove".
+call :RegValueState "%~1" AutoConfigURL
+if "%REG_STATE%"=="absent" (
+    echo     [+] No AutoConfigURL was set in %~2. Nothing to remove.
+    exit /b 0
+)
+if not "%REG_STATE%"=="present" (
+    echo     [-] Could not read AutoConfigURL in %~2 ^(permission?^); not removed.
+    set /a FAIL+=1
+    set "STEPFAIL_%~2_AutoConfigURL=1"
+    exit /b 0
+)
 set "PACURL="
 for /f "tokens=1,2*" %%A in ('reg query "%~1" /v AutoConfigURL 2^>nul') do (
     if /i "%%A"=="AutoConfigURL" set "PACURL=%%C"
 )
-if not defined PACURL (
-    echo     [+] No AutoConfigURL was set in %~2. Nothing to remove.
-    exit /b 0
+if defined PACURL (
+    echo     Current AutoConfigURL in %~2: "%PACURL%"
+) else (
+    echo     Current AutoConfigURL in %~2: ^(empty string^)
 )
-echo     Current AutoConfigURL in %~2: "%PACURL%"
 reg delete "%~1" /v AutoConfigURL /f >nul 2>&1
 if errorlevel 1 (
     echo     [-] Failed to remove AutoConfigURL from %~2.
     set /a FAIL+=1
+    set "STEPFAIL_%~2_AutoConfigURL=1"
 ) else (
     echo     [+] AutoConfigURL removed from %~2.
 )
@@ -215,17 +301,24 @@ if /i "%VVAL%"=="0x0" (
     echo     [+] Verified %~3 %~2 = 0.
 ) else (
     echo     [-] Verification failed: %~3 %~2 is not 0 ^(read: %VVAL%^).
-    set /a FAIL+=1
+    rem Do not count the same item twice when its write step already
+    rem failed and was counted there.
+    if not defined STEPFAIL_%~3_%~2 set /a FAIL+=1
 )
 exit /b 0
 
 :VerifyAbsent
 rem %1 = registry key   %2 = value name   %3 = hive label
-reg query "%~1" /v "%~2" >nul 2>&1
-if errorlevel 1 (
+rem "Absent" must be proven, not assumed from a failed read: an
+rem unreadable value fails verification instead of passing it.
+call :RegValueState "%~1" "%~2"
+if "%REG_STATE%"=="absent" (
     echo     [+] Verified %~3 %~2 is absent.
-) else (
+) else if "%REG_STATE%"=="present" (
     echo     [-] Verification failed: %~3 %~2 still exists.
-    set /a FAIL+=1
+    if not defined STEPFAIL_%~3_%~2 set /a FAIL+=1
+) else (
+    echo     [-] Verification failed: %~3 %~2 could not be read ^(permission?^).
+    if not defined STEPFAIL_%~3_%~2 set /a FAIL+=1
 )
 exit /b 0

@@ -22,13 +22,13 @@ A small batch script that undoes the most common causes of “connected but no i
 
 ## Features
 
-- **Confirmation first** — everything that will change (and what is *not* backed up) is listed before the UAC prompt; cancelling changes nothing
+- **Confirmation first** — everything that will change (and what is *not* backed up) is listed before the UAC prompt; cancelling changes nothing. The elevated copy skips the second prompt only with a one-time token from the confirming parent — a bare `/elevated` argument from a shortcut or another script still gets the full confirmation
 - **DNS reset on all adapters** — including hidden adapters, one by one so a single failing adapter does not stop the rest; back to DHCP-assigned servers
 - **System proxy disabled** — `ProxyEnable = 0` **and** `AutoDetect = 0` (automatic WPAD detection off) in both HKCU and HKLM Internet Settings
 - **PAC script removed** — a leftover `AutoConfigURL` (HKCU **and** HKLM) is printed, then deleted; it can keep routing traffic through a proxy even with the proxy switch off
 - **WinHTTP proxy reset** — `netsh winhttp reset proxy` back to direct access (the current WinHTTP proxy is shown first)
 - **DNS cache flushed** — `ipconfig /flushdns`, so changes apply immediately, no reboot
-- **Self-elevating after confirmation** — checks with `fsutil` and relaunches through UAC if needed; cancelling the prompt is reported and means no changes. Approve it with **your own account** (the script says so in its window): HKCU belongs to whoever approves
+- **Self-elevating after confirmation** — checks with `fsutil` and relaunches through UAC if needed; cancelling the prompt is reported and means no changes. Approve it with **your own account** (the script says so in its window): HKCU belongs to whoever approves. The first window waits for the elevated one and exits with its real exit code, so automation never sees success early or on cancellation
 - Every step is checked: `[+]` / `[-]` per stage, the proxy values are read back and verified at the end, and the final message only claims success if every step succeeded
 
 ## Requirements
@@ -61,7 +61,7 @@ Windows 10/11 with PowerShell (built in). Administrator rights are requested aut
 - ⚠️ If your workplace or school **requires** a proxy, disabling it will cut your connection there; re-enable it afterwards.
 - The proxy server address itself (`ProxyServer`) is kept in the registry — only the on/off switch is set to off, so re-enabling restores it as it was. The PAC script address (`AutoConfigURL`) is different: it is **deleted**, after being printed in the window so you can note it down. It is not saved anywhere else.
 - The WinHTTP proxy is reset to direct access; its previous value is shown in the window before the reset but not saved.
-- VPN clients with their own DNS/proxy handling are not touched.
+- VPN clients with their own DNS/proxy handling are not touched. Neither are per-connection (VPN/dial-up) proxy settings, `HTTP_PROXY`-style environment variables, or Group Policy proxy settings — if one of those forces a proxy, traffic can still go through it after a successful run.
 
 ## FAQ
 
