@@ -6,7 +6,7 @@ English | [فارسی](README.FA.md)
 
 **One click back to automatic DNS and no system proxy.**
 
-A small self-elevating batch script that undoes the two most common causes of “connected but no internet”: it resets DNS on **every** network adapter to automatic (DHCP), disables the Windows system proxy, and flushes the DNS cache.
+A small self-elevating batch script that undoes the most common causes of “connected but no internet”: it resets DNS on **every** network adapter to automatic (DHCP), disables the Windows system proxy, removes any PAC auto-configuration script (`AutoConfigURL`), resets the WinHTTP proxy to direct access, and flushes the DNS cache.
 
 [![offline 100%](https://img.shields.io/badge/offline-100%25-0b7d72)](#safety)
 [![zero dependencies](https://img.shields.io/badge/dependencies-0-2ea44f)](#requirements)
@@ -22,19 +22,21 @@ A small self-elevating batch script that undoes the two most common causes of �
 
 - **DNS reset on all adapters** — `Set-DnsClientServerAddress -ResetServerAddresses`, back to DHCP-assigned servers
 - **System proxy disabled** — `ProxyEnable = 0` in both HKCU and HKLM Internet Settings
+- **PAC script removed** — a leftover `AutoConfigURL` (HKCU) is printed, then deleted; it can keep routing traffic through a proxy even with the proxy switch off
+- **WinHTTP proxy reset** — `netsh winhttp reset proxy` back to direct access (the current WinHTTP proxy is shown first)
 - **DNS cache flushed** — `ipconfig /flushdns`, so changes apply immediately, no reboot
-- **Self-elevating** — checks with `fsutil` and relaunches through UAC if needed
-- Clear step-by-step output with success/failure per stage
+- **Self-elevating** — checks with `fsutil` and relaunches through UAC if needed; cancelling the prompt is reported and means no changes
+- Every step is checked: `[+]` / `[-]` per stage, and the final message only claims success if every step succeeded
 
 ## Requirements
 
-Windows 10/11 with PowerShell (built in). Administrator rights are requested automatically.
+Windows 10/11 with PowerShell (built in). Administrator rights are requested automatically — approve the prompt with your own account, because the per-user proxy settings (HKCU) belong to the account that approves elevation.
 
 ## Usage
 
 1. Download `Reset-DNS-Proxy.bat` (or the whole repository ZIP).
 2. Double-click it and approve the UAC prompt.
-3. Wait for “All tasks completed successfully”, then press any key to close.
+3. Read the per-step `[+]` / `[-]` results. “All tasks completed successfully” means every step succeeded; otherwise the failed steps are counted. Press any key to close.
 4. Reconnect or refresh your browser — DNS is now automatic and the system proxy is off.
 
 ## What it changes
@@ -44,6 +46,8 @@ Windows 10/11 with PowerShell (built in). Administrator rights are requested aut
 <tbody>
 <tr><td align="left">DNS servers reset to automatic (DHCP) on all adapters</td><td align="left">Adapter IPv4/IPv6 DNS settings</td><td align="left">Set custom DNS again in Settings → Network, or `Set-DnsClientServerAddress`</td></tr>
 <tr><td align="left">System proxy disabled (`ProxyEnable=0`)</td><td align="left">HKCU + HKLM `...\Internet Settings`</td><td align="left">Re-enable the proxy in Settings → Network & Internet → Proxy</td></tr>
+<tr><td align="left">PAC auto-configuration script removed (`AutoConfigURL` deleted, after being printed)</td><td align="left">HKCU `...\Internet Settings`</td><td align="left">Re-enter the printed address in Settings → Network & Internet → Proxy → Use setup script</td></tr>
+<tr><td align="left">WinHTTP proxy reset to direct access</td><td align="left">WinHTTP proxy configuration (`netsh winhttp`)</td><td align="left">Set it again with `netsh winhttp set proxy ...`</td></tr>
 <tr><td align="left">DNS resolver cache flushed</td><td align="left">In-memory cache</td><td align="left">Nothing to undo — it refills automatically</td></tr>
 </tbody></table>
 
@@ -52,7 +56,8 @@ Windows 10/11 with PowerShell (built in). Administrator rights are requested aut
 
 - ⚠️ **Custom DNS is removed** (e.g. 1.1.1.1 / 8.8.8.8 or a filtering DNS). Note your current servers first if you may want them back — the script does not save them.
 - ⚠️ If your workplace or school **requires** a proxy, disabling it will cut your connection there; re-enable it afterwards.
-- The proxy server address itself is kept in the registry — only the on/off switch is set to off, so re-enabling restores it as it was.
+- The proxy server address itself (`ProxyServer`) is kept in the registry — only the on/off switch is set to off, so re-enabling restores it as it was. The PAC script address (`AutoConfigURL`) is different: it is **deleted**, after being printed in the window so you can note it down. It is not saved anywhere else.
+- The WinHTTP proxy is reset to direct access; its previous value is shown in the window before the reset but not saved.
 - VPN clients with their own DNS/proxy handling are not touched.
 
 ## FAQ
