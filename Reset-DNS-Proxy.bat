@@ -277,7 +277,9 @@ for /f "tokens=1,2*" %%A in ('reg query "%~1" /v AutoConfigURL 2^>nul') do (
     if /i "%%A"=="AutoConfigURL" set "PACURL=%%C"
 )
 if defined PACURL (
-    echo     Current AutoConfigURL in %~2: "%PACURL%"
+    setlocal EnableDelayedExpansion
+    echo     Current AutoConfigURL in %~2: "!PACURL!"
+    endlocal
 ) else (
     echo     Current AutoConfigURL in %~2: ^(empty string^)
 )
