@@ -31,8 +31,11 @@ color 0B
 set "CONFIRMED=0"
 if /i not "%~1"=="/elevated" goto :Confirm
 if "%~2"=="" goto :Confirm
-rem Token must be digits only (it becomes part of a file path).
+rem Token must be a 32-character hex GUID (it becomes part of a file
+rem path, so anything else is rejected before the path is built).
 set "TOK_CHECK=%~2"
+if "%TOK_CHECK:~31,1%"=="" goto :Confirm
+if not "%TOK_CHECK:~32,1%"=="" goto :Confirm
 if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:0=%"
 if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:1=%"
 if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:2=%"
@@ -43,11 +46,28 @@ if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:6=%"
 if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:7=%"
 if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:8=%"
 if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:9=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:a=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:b=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:c=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:d=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:e=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:f=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:A=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:B=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:C=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:D=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:E=%"
+if defined TOK_CHECK set "TOK_CHECK=%TOK_CHECK:F=%"
 if defined TOK_CHECK goto :Confirm
 set "TOKEN_FILE=%TEMP%\ResetDNS-Proxy-%~2.token"
 if not defined TEMP goto :Confirm
 if not exist "%TOKEN_FILE%" goto :Confirm
+rem The file must also contain the token itself, not just exist with a
+rem guessed name; it is deleted on use either way (one-time).
+set "TOKEN_CONTENT="
+set /p TOKEN_CONTENT=<"%TOKEN_FILE%"
 del "%TOKEN_FILE%" >nul 2>&1
+if not "%TOKEN_CONTENT%"=="%~2" goto :Confirm
 set "CONFIRMED=1"
 goto :CheckAdmin
 :Confirm
@@ -99,12 +119,14 @@ if /i "%~1"=="/elevated" if "%CONFIRMED%"=="1" (
 )
 echo Requesting administrative privileges...
 set "RESET_SELF=%~f0"
-rem One-time token: proves to the elevated copy that this parent already
-rem showed the confirmation and got a Y. If the token file cannot be
-rem created, the elevated copy simply asks again (safe fallback).
-set "RESET_TOKEN=%RANDOM%%RANDOM%%RANDOM%"
+rem One-time token: an unguessable GUID whose file (containing the GUID
+rem itself) proves to the elevated copy that this parent already showed
+rem the confirmation and got a Y. If it cannot be created, the elevated
+rem copy simply asks again (safe fallback).
+set "RESET_TOKEN="
+for /f "delims=" %%T in ('powershell -NoProfile -Command "[guid]::NewGuid().ToString('N')" 2^>nul') do set "RESET_TOKEN=%%T"
 set "TOKEN_FILE=%TEMP%\ResetDNS-Proxy-%RESET_TOKEN%.token"
-if defined TEMP (>"%TOKEN_FILE%" echo confirmed) 2>nul
+if defined TEMP if defined RESET_TOKEN (>"%TOKEN_FILE%" echo %RESET_TOKEN%) 2>nul
 if not defined TEMP set "RESET_TOKEN="
 if defined TEMP if not exist "%TOKEN_FILE%" set "RESET_TOKEN="
 rem Wait for the elevated copy and propagate its real exit code, so a
@@ -299,10 +321,18 @@ set "VVAL="
 for /f "tokens=1,2,3" %%A in ('reg query "%~1" /v "%~2" 2^>nul') do (
     if /i "%%A"=="%~2" set "VVAL=%%C"
 )
-if /i "%VVAL%"=="0x0" (
+rem Compare and print through delayed expansion only: if the write
+rem failed and a crafted string value survived, its quotes/ampersands
+rem must stay inert text here, never become commands (same pattern as
+rem the AutoConfigURL print in :RemovePac).
+set "VOK=0"
+setlocal EnableDelayedExpansion
+if /i "!VVAL!"=="0x0" set "VOK=1"
+if "!VOK!"=="0" echo     [-] Verification failed: %~3 %~2 is not 0 ^(read: "!VVAL!"^).
+endlocal & set "VOK=%VOK%"
+if "%VOK%"=="1" (
     echo     [+] Verified %~3 %~2 = 0.
 ) else (
-    echo     [-] Verification failed: %~3 %~2 is not 0 ^(read: %VVAL%^).
     rem Do not count the same item twice when its write step already
     rem failed and was counted there.
     if not defined STEPFAIL_%~3_%~2 set /a FAIL+=1
